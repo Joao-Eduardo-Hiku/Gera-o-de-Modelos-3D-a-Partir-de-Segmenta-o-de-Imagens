@@ -8,4 +8,13 @@ __pycache__/
 *.dcm
 .ipynb_checkpoints/
 
+*.venv/
+__pycache__/
+*.pyc
+
+dados/dicom/
 saídas/
+saidas/
+
+*.blend
+*.blend1
