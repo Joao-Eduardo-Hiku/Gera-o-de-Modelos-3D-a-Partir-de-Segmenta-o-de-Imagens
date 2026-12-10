@@ -1,95 +1,80 @@
-"""Transforma uma máscara 2D em um volume 3D (extrusão ou inflação)."""
+"""Converte uma máscara binária 2D em um pseudovolume 3D fechado (extrusão ou inflação)."""
 
 import numpy as np
-from scipy.ndimage import distance_transform_edt
+from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 
-# Converte uma máscara 2D (verdadeiro/falso) em um volume 3D fechado.
-# Devolve o volume booleano no formato (z, y, x) e o espaçamento (1.0, 1.0, 1.0).
+# Empilha cópias da máscara 2D com espessura fixa e envolve com camada de zeros.
+def criar_volume_extrusao(mascara_bool, espessura):
+    if espessura < 1:
+        raise ValueError("A espessura deve ser pelo menos 1.")
+
+    volume_interno = np.repeat(mascara_bool[np.newaxis, :, :], int(espessura), axis=0)
+    return np.pad(volume_interno, pad_width=1, mode="constant", constant_values=False)
+
+
+# Infla a máscara 2D com perfil elíptico suavizado, espelhado em Z para formar sólido fechado.
+def criar_volume_inflacao(mascara_bool, fator_altura):
+    if fator_altura <= 0:
+        raise ValueError("O fator de altura deve ser maior que zero.")
+
+    distancias = distance_transform_edt(mascara_bool)
+    raio_maximo = float(distancias.max())
+
+    # Perfil elíptico: elimina a crista linear (efeito telhado/pirâmide).
+    perfil_eliptico = np.sqrt(
+        np.maximum(0.0, 2.0 * raio_maximo * distancias - distancias ** 2)
+    )
+
+    # Suavização leve para arredondar transições em partes estreitas (ex.: gargalos).
+    sigma_altura = max(0.8, raio_maximo * 0.12)
+    perfil_suavizado = gaussian_filter(perfil_eliptico, sigma=sigma_altura)
+
+    # Garante altura mínima de 1 fatia dentro da silhueta e zero absoluto fora dela.
+    alturas = np.where(
+        mascara_bool,
+        np.maximum(perfil_suavizado * float(fator_altura), 1.0),
+        0.0,
+    )
+
+    meia_altura_max = max(1, int(np.ceil(alturas.max())))
+    eixo_z = np.arange(-meia_altura_max, meia_altura_max + 1, dtype=float)
+
+    volume_interno = mascara_bool[np.newaxis, :, :] & (
+        np.abs(eixo_z[:, np.newaxis, np.newaxis]) <= alturas[np.newaxis, :, :]
+    )
+
+    # Camada de zeros em todas as bordas garante malha fechada (watertight) no Marching Cubes.
+    return np.pad(volume_interno, pad_width=1, mode="constant", constant_values=False)
+
+
+# Interface principal: recebe máscara 2D e retorna (volume_bool, espacamento).
 def mascara_para_volume(mascara, modo="extrusao", espessura=20, fator_altura=1.0):
     mascara_bool = np.asarray(mascara, dtype=bool)
 
+    if mascara_bool.ndim != 2:
+        raise ValueError("A máscara deve ser bidimensional (2D).")
+
     if not np.any(mascara_bool):
-        raise ValueError("A máscara está vazia. Não há objeto para virar 3D.")
+        raise ValueError("A máscara está vazia.")
 
     if modo == "extrusao":
-        volume = gerar_extrusao(mascara_bool, espessura)
+        volume_bool = criar_volume_extrusao(mascara_bool, espessura)
     elif modo == "inflacao":
-        volume = gerar_inflacao(mascara_bool, fator_altura)
+        volume_bool = criar_volume_inflacao(mascara_bool, fator_altura)
     else:
         raise ValueError(f"Modo inválido: '{modo}'. Use 'extrusao' ou 'inflacao'.")
 
-    volume_bool = adicionar_borda_de_zeros(volume)
     espacamento = (1.0, 1.0, 1.0)
-
     return volume_bool, espacamento
 
 
-# Empilha várias cópias iguais da máscara 2D para criar um bloco de espessura fixa.
-def gerar_extrusao(mascara_bool, espessura):
-    quantidade_fatias = int(espessura)
-
-    if quantidade_fatias < 1:
-        raise ValueError("A espessura precisa ser pelo menos 1.")
-
-    fatias = [mascara_bool] * quantidade_fatias
-    volume = np.stack(fatias, axis=0)
-
-    return volume
-
-
-# Infla a máscara 2D deixando o meio mais grosso e as bordas mais finas.
-# Cálculo: a transformada de distância mede quantos pixels cada ponto está longe
-# da borda do objeto; multiplicamos por fator_altura para definir a meia-altura
-# e espelhamos de -meia_profundidade até +meia_profundidade no eixo z.
-def gerar_inflacao(mascara_bool, fator_altura):
-    if fator_altura <= 0:
-        raise ValueError("O fator_altura precisa ser maior que zero.")
-
-    distancias = distance_transform_edt(mascara_bool)
-    alturas = distancias * fator_altura
-    meia_profundidade = max(int(np.ceil(np.max(alturas))), 1)
-
-    quantidade_fatias = 2 * meia_profundidade + 1
-    altura, largura = mascara_bool.shape
-    volume = np.zeros((quantidade_fatias, altura, largura), dtype=bool)
-
-    for indice, z in enumerate(range(-meia_profundidade, meia_profundidade + 1)):
-        volume[indice] = mascara_bool & (abs(z) <= alturas)
-
-    return volume
-
-
-# Coloca uma camada de False (zeros) nos 6 lados do bloco 3D.
-# Isso garante que o objeto não encoste nas paredes e fique fechado no 3D.
-def adicionar_borda_de_zeros(volume):
-    return np.pad(volume, pad_width=1, mode="constant", constant_values=False)
-
-
-# Teste rápido visual. Rode na raiz do projeto: python src/modelo3d/pseudovolume.py
 if __name__ == "__main__":
-    import matplotlib.pyplot as plt
+    mascara_teste = np.zeros((40, 40), dtype=bool)
+    mascara_teste[10:30, 10:30] = True
 
-    mascara_teste = np.zeros((100, 100), dtype=bool)
-    mascara_teste[20:80, 25:75] = True
+    vol_ext, esp_ext = mascara_para_volume(mascara_teste, modo="extrusao", espessura=10)
+    vol_inf, esp_inf = mascara_para_volume(mascara_teste, modo="inflacao", fator_altura=1.0)
 
-    volume_ext, _ = mascara_para_volume(mascara_teste, modo="extrusao", espessura=30)
-    volume_inf, _ = mascara_para_volume(mascara_teste, modo="inflacao", fator_altura=0.8)
-
-    print("Tamanho extrusão (z, y, x):", volume_ext.shape)
-    print("Tamanho inflação (z, y, x):", volume_inf.shape)
-
-    linha_do_meio = mascara_teste.shape[0] // 2 + 1
-
-    figura, graficos = plt.subplots(1, 3, figsize=(12, 4))
-    graficos[0].imshow(mascara_teste, cmap="gray")
-    graficos[0].set_title("Máscara 2D (frente)")
-
-    graficos[1].imshow(volume_ext[:, linha_do_meio, :], cmap="gray")
-    graficos[1].set_title("Extrusão (vista de lado)")
-
-    graficos[2].imshow(volume_inf[:, linha_do_meio, :], cmap="gray")
-    graficos[2].set_title("Inflação (vista de lado)")
-
-    plt.tight_layout()
-    plt.show()
+    print("Extrusão -> formato:", vol_ext.shape, "| espaçamento:", esp_ext)
+    print("Inflação -> formato:", vol_inf.shape, "| simétrico em Z:", np.array_equal(vol_inf, vol_inf[::-1]))

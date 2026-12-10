@@ -14,6 +14,7 @@ PASTA_SRC = str(Path(__file__).resolve().parents[1])
 if PASTA_SRC not in sys.path:
     sys.path.insert(0, PASTA_SRC)
 
+from modelo3d.integracao_blender import abrir_blender
 from modelo3d.leitura_coco import (
     ARQUIVO_ANOTACOES_PADRAO,
     PASTA_IMAGENS_PADRAO,
@@ -68,6 +69,7 @@ def executar_pipeline_imagem(
     espessura=20,
     fator_altura=1.0,
     n_iter=300,
+    blender=True,
     pasta_imagens=PASTA_IMAGENS_PADRAO,
     arquivo_anotacoes=ARQUIVO_ANOTACOES_PADRAO,
 ):
@@ -129,6 +131,13 @@ def executar_pipeline_imagem(
         "tempo_segundos": time.time() - inicio,
     }
     mostrar_resumo(resultados)
+
+    if blender:
+        try:
+            abrir_blender(caminho_stl, modo="imagem")
+        except (OSError, ValueError) as erro:
+            print("Não foi possível abrir o Blender automaticamente:", erro)
+
     return resultados
 
 
@@ -174,6 +183,11 @@ def ler_argumentos_da_linha_de_comando():
         default=300,
         help="Quantidade de passos da suavização da malha (padrão: 300).",
     )
+    leitor.add_argument(
+        "--sem-blender",
+        action="store_true",
+        help="Não abre o modelo automaticamente no Blender.",
+    )
     return leitor.parse_args()
 
 
@@ -188,6 +202,7 @@ def main():
         espessura=args.espessura,
         fator_altura=args.fator_altura,
         n_iter=args.iteracoes,
+        blender=not args.sem_blender,
     )
 
 

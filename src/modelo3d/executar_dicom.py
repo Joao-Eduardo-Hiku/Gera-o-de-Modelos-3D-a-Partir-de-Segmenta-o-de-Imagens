@@ -29,7 +29,7 @@ def executar_dicom(pasta,
                    sigma=1.0, 
                    limiar=300.0, 
                    n_iter=300,
-                   saida="saídas/torax", 
+                   saida="saidas/torax", 
                    blender=False):
     
     inicio_total = perf_counter()
