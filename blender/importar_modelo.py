@@ -39,9 +39,11 @@ def importar_modelo(caminho, modo):
     for objeto in objetos:
         bpy.context.view_layer.objects.active = objeto
 
-        #Corrige a orientação do DICOM
+        #Corrige a orientação do DICOM e Imagem
         if modo == "dicom":
             objeto.rotation_euler.y = math.radians(-90)
+        elif modo == "imagem":
+            objeto.rotation_euler.x = math.radians(-90)
 
         #Configura sombreamento suave
         for poligono in objeto.data.polygons:

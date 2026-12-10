@@ -1,4 +1,4 @@
-"""Teste isolado de segmentação 2D com GrabCut, abertura morfológica e geração 3D."""
+"""Segmentação 2D com GrabCut, abertura morfológica proporcional e geração 3D."""
 
 import argparse
 import os
@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.ndimage import binary_fill_holes
 
+# Funciona estando dentro de src/modelo3d/
 PASTA_SRC = str(Path(__file__).resolve().parents[1])
 if PASTA_SRC not in sys.path:
     sys.path.insert(0, PASTA_SRC)
@@ -38,7 +39,54 @@ def manter_maior_componente(mascara_bool):
     return rotulos == maior_id
 
 
-def segmentar_com_grabcut(imagem_rgb, margem=12, iteracoes_gc=5, tamanho_abertura=7):
+# Calcula um tamanho ímpar de elemento estruturante proporcional ao menor lado do objeto.
+def calcular_tamanho_abertura(mascara_bool, proporcao=0.04, minimo=3, maximo=13):
+    linhas, colunas = np.where(mascara_bool)
+    if len(linhas) == 0:
+        return 0
+
+    altura_obj = int(linhas.max() - linhas.min() + 1)
+    largura_obj = int(colunas.max() - colunas.min() + 1)
+    menor_lado = min(altura_obj, largura_obj)
+
+    tamanho = int(round(menor_lado * proporcao))
+    tamanho = max(minimo, min(maximo, tamanho))
+
+    # Garante número ímpar para manter o núcleo centralizado.
+    if tamanho % 2 == 0:
+        tamanho += 1
+
+    return min(tamanho, maximo)
+
+
+def aplicar_abertura_segura(mascara_u8, tamanho):
+    if tamanho < 3:
+        return mascara_u8, 0
+
+    area_original = int(np.count_nonzero(mascara_u8))
+    elemento = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (tamanho, tamanho))
+    mascara_aberta = cv2.morphologyEx(mascara_u8, cv2.MORPH_OPEN, elemento)
+    area_aberta = int(np.count_nonzero(mascara_aberta))
+
+    # Se a abertura apagou demais (ex.: objeto muito fino), recua para 3x3.
+    if area_aberta < 0.6 * area_original:
+        if tamanho > 3:
+            elemento_pequeno = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+            mascara_pequena = cv2.morphologyEx(mascara_u8, cv2.MORPH_OPEN, elemento_pequeno)
+            if np.count_nonzero(mascara_pequena) >= 0.6 * area_original:
+                return mascara_pequena, 3
+        return mascara_u8, 0
+
+    return mascara_aberta, tamanho
+
+
+def segmentar_com_grabcut(
+    imagem_rgb,
+    margem=12,
+    iteracoes_gc=5,
+    tamanho_abertura=None,
+    proporcao_abertura=0.04,
+):
     altura, largura = imagem_rgb.shape[:2]
 
     mx = max(1, min(margem, largura // 8))
@@ -61,18 +109,19 @@ def segmentar_com_grabcut(imagem_rgb, margem=12, iteracoes_gc=5, tamanho_abertur
 
     mascara = (mascara_gc == cv2.GC_FGD) | (mascara_gc == cv2.GC_PR_FGD)
     if not np.any(mascara):
-        return mascara, retangulo
+        return mascara, retangulo, 0
 
-    mascara_u8 = mascara.astype(np.uint8)
+    # Define abertura proporcional automática caso o usuário não tenha informado um valor fixo.
+    if tamanho_abertura is None:
+        tamanho_escolhido = calcular_tamanho_abertura(mascara, proporcao=proporcao_abertura)
+    else:
+        tamanho_escolhido = int(tamanho_abertura)
+        if tamanho_escolhido >= 3 and tamanho_escolhido % 2 == 0:
+            tamanho_escolhido += 1
 
-    # Abertura morfológica: remove fiapos e hastes finas (ex.: arame da tampa) antes de fechar.
-    if tamanho_abertura >= 3:
-        elemento_abertura = cv2.getStructuringElement(
-            cv2.MORPH_ELLIPSE, (tamanho_abertura, tamanho_abertura)
-        )
-        mascara_aberta = cv2.morphologyEx(mascara_u8, cv2.MORPH_OPEN, elemento_abertura)
-        if np.any(mascara_aberta):
-            mascara_u8 = mascara_aberta
+    mascara_u8, abertura_aplicada = aplicar_abertura_segura(
+        mascara.astype(np.uint8), tamanho_escolhido
+    )
 
     # Fechamento morfológico, preenchimento de buracos e maior componente conexo.
     elemento_fechamento = np.ones((3, 3), np.uint8)
@@ -80,7 +129,7 @@ def segmentar_com_grabcut(imagem_rgb, margem=12, iteracoes_gc=5, tamanho_abertur
     mascara_preenchida = binary_fill_holes(mascara_fechada > 0)
     mascara_final = manter_maior_componente(mascara_preenchida)
 
-    return mascara_final, retangulo
+    return mascara_final, retangulo, abertura_aplicada
 
 
 def mostrar_comparacao(imagem_rgb, mascara_obtida, retangulo, gabarito=None, titulo=""):
@@ -115,7 +164,7 @@ def mostrar_comparacao(imagem_rgb, mascara_obtida, retangulo, gabarito=None, tit
 
 
 def main():
-    leitor = argparse.ArgumentParser(description="Testa segmentação com GrabCut.")
+    leitor = argparse.ArgumentParser(description="Segmentação 2D com GrabCut e reconstrução 3D.")
     leitor.add_argument("--id-coco", type=int, help="ID de uma anotação do COCO.")
     leitor.add_argument("--imagem", help="Caminho de uma foto local (JPG/PNG).")
     leitor.add_argument("--margem", type=int, default=12, help="Margem da caixa inicial (padrão: 12).")
@@ -123,13 +172,16 @@ def main():
     leitor.add_argument(
         "--abertura",
         type=int,
-        default=7,
-        help="Tamanho do elemento elíptico da abertura morfológica (0 para desligar; padrão: 7).",
+        default=None,
+        help="Tamanho da abertura morfológica (vazio = proporcional automático; 0 = desligado).",
     )
     leitor.add_argument("--modo", choices=["extrusao", "inflacao"], default="inflacao")
     leitor.add_argument("--espessura", type=int, default=20, help="Espessura na extrusão (padrão: 20).")
     leitor.add_argument("--fator-altura", type=float, default=0.8, help="Fator de altura na inflação (padrão: 0.8).")
+    leitor.add_argument("--iteracoes", type=int, default=300, help="Iterações da suavização da malha (padrão: 300).")
+    leitor.add_argument("--saida", default="saidas/grabcut", help="Pasta de saída (padrão: saidas/grabcut).")
     leitor.add_argument("--gerar-3d", action="store_true", help="Gera STL/OBJ e abre no Blender.")
+    leitor.add_argument("--sem-blender", action="store_true", help="Não abre o Blender automaticamente.")
     args = leitor.parse_args()
 
     if args.id_coco is None and args.imagem is None:
@@ -150,7 +202,7 @@ def main():
         imagem = cv2.cvtColor(foto_bgr, cv2.COLOR_BGR2RGB)
         nome_base = f"grabcut_{Path(args.imagem).stem}_{args.modo}"
 
-    mascara_obtida, retangulo = segmentar_com_grabcut(
+    mascara_obtida, retangulo, abertura_usada = segmentar_com_grabcut(
         imagem,
         margem=args.margem,
         iteracoes_gc=args.iteracoes_gc,
@@ -158,7 +210,8 @@ def main():
     )
     tempo_seg = time.time() - inicio
 
-    print(f"\n--- Teste GrabCut ({nome_base}) ---")
+    print(f"\n--- GrabCut ({nome_base}) ---")
+    print(f"Abertura morfológica aplicada: {abertura_usada}x{abertura_usada}" if abertura_usada else "Abertura morfológica: desligada")
     print(f"Tempo de segmentação: {tempo_seg:.2f} s")
 
     titulo = nome_base
@@ -176,22 +229,24 @@ def main():
             espessura=args.espessura,
             fator_altura=args.fator_altura,
         )
-        vertices, faces = construir_malha(volume_bool, espacamento, nivel=0.5, passo=1, n_iter=300)
+        vertices, faces = construir_malha(
+            volume_bool, espacamento, nivel=0.5, passo=1, n_iter=args.iteracoes
+        )
 
-        pasta_saida = "saidas/teste_grabcut"
-        os.makedirs(pasta_saida, exist_ok=True)
-        caminho_stl = os.path.join(pasta_saida, f"{nome_base}.stl")
-        caminho_obj = os.path.join(pasta_saida, f"{nome_base}.obj")
+        os.makedirs(args.saida, exist_ok=True)
+        caminho_stl = os.path.join(args.saida, f"{nome_base}.stl")
+        caminho_obj = os.path.join(args.saida, f"{nome_base}.obj")
         exportar_malha(vertices, faces, caminho_stl, caminho_obj)
 
         nota_proj = iou_da_projecao(vertices, faces, mascara_obtida, espacamento=espacamento)
         print(f"IoU da projeção 3D -> 2D: {nota_proj:.4f}")
         print("STL salvo em:", caminho_stl)
 
-        try:
-            abrir_blender(caminho_stl, modo="imagem")
-        except (OSError, ValueError) as erro:
-            print("Não foi possível abrir o Blender:", erro)
+        if not args.sem_blender:
+            try:
+                abrir_blender(caminho_stl, modo="imagem")
+            except (OSError, ValueError) as erro:
+                print("Não foi possível abrir o Blender:", erro)
 
     mostrar_comparacao(imagem, mascara_obtida, retangulo, gabarito=gabarito, titulo=titulo)
 
